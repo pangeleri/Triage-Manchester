@@ -20,12 +20,63 @@ export const isSupabaseConfigured = !!(supabaseUrl && supabaseAnonKey);
 export const supabase = (() => {
   if (!isSupabaseConfigured) return null;
   try {
-    return createClient(supabaseUrl, supabaseAnonKey);
+    return createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        // Manejamos el refresco automático desde AuthProvider una vez validada la sesión,
+        // para evitar que _recoverAndRefresh() lance AuthApiError en consola ante tokens vencidos.
+        autoRefreshToken: false,
+        persistSession: true,
+        detectSessionInUrl: true,
+      },
+    });
   } catch (e) {
     console.warn('Error inicializando el cliente de Supabase:', e);
     return null;
   }
 })();
+
+/** Detecta si un error de Supabase Auth corresponde a un refresh token vencido o inexistente. */
+export function isInvalidRefreshTokenError(err: unknown): boolean {
+  if (!err) return false;
+  const msg = (typeof err === 'string' ? err : (err as any)?.message || '').toLowerCase();
+  const code = ((err as any)?.code || '').toLowerCase();
+  return (
+    code === 'refresh_token_not_found' ||
+    code === 'invalid_refresh_token' ||
+    msg.includes('invalid refresh token') ||
+    msg.includes('refresh token not found')
+  );
+}
+
+/** Elimina claves locales de sesión de Supabase del navegador (fallback si signOut local falla). */
+export function clearSupabaseAuthStorage(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('sb-') && k.includes('-auth-token')) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+  } catch {
+    // storage no disponible
+  }
+}
+
+/** Limpia una sesión local corrupta o vencida sin disparar peticiones de red que puedan fallar. */
+export async function clearInvalidLocalSession(): Promise<void> {
+  if (supabase) {
+    try {
+      await supabase.auth.signOut({ scope: 'local' });
+      return;
+    } catch {
+      // continuar con limpieza directa
+    }
+  }
+  clearSupabaseAuthStorage();
+}
 
 /** Traduce los errores habituales de Supabase a un mensaje claro y accionable. */
 export function explicarErrorSupabase(msg: string | undefined, code?: string): string {
@@ -38,7 +89,7 @@ export function explicarErrorSupabase(msg: string | undefined, code?: string): s
     return 'La estructura de la base no coincide con la de la app (falta una columna): hay que actualizar las tablas con los scripts .sql del proyecto. Detalle: ' + msg;
   if (code === '23514' || m.includes('check constraint'))
     return 'La base rechazó un valor que no está permitido en sus reglas (restricción CHECK). Detalle: ' + msg;
-  if (m.includes('jwt') || m.includes('expired'))
+  if (m.includes('jwt') || m.includes('expired') || m.includes('refresh token'))
     return 'La sesión venció. Cerrá sesión y volvé a ingresar. Detalle: ' + msg;
   if (m.includes('failed to fetch') || m.includes('network'))
     return 'Sin conexión con el servidor. El registro quedó guardado en este equipo y se enviará al reconectar.';
@@ -73,8 +124,11 @@ export async function saveTriageRecord(record: PatientData): Promise<{ success: 
 
   try {
     // El usuario se toma de la sesión activa: la base exige que creado_por sea quien está conectado.
-    const { data: sess } = await supabase.auth.getSession();
-    const userId = sess.session?.user?.id;
+    const { data: sess, error: sessError } = await supabase.auth.getSession();
+    if (sessError && isInvalidRefreshTokenError(sessError)) {
+      await clearInvalidLocalSession();
+    }
+    const userId = sessError ? undefined : sess.session?.user?.id;
     if (!userId) {
       return { success: false, error: 'La sesión venció. Cerrá sesión y volvé a ingresar; el triaje quedó guardado en este equipo y se enviará después.' };
     }
@@ -334,7 +388,10 @@ export async function saveCorrection(
     if (rpcError) {
       console.warn('RPC corregir_triaje:', rpcError.message);
       // Fallback: direct table operations
-      const { data: userData } = await supabase.auth.getUser();
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError && isInvalidRefreshTokenError(userError)) {
+        await clearInvalidLocalSession();
+      }
       const currentUserId = userData?.user?.id || correccion.corregidoPor;
 
       const { error: corError } = await supabase.from('correcciones_triaje_pediatrico').insert([{

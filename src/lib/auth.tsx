@@ -1,6 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured } from './supabase';
+import {
+  supabase,
+  isSupabaseConfigured,
+  isInvalidRefreshTokenError,
+  clearInvalidLocalSession,
+} from './supabase';
 
 export type RolClinico = 'asistente' | 'enfermero' | 'medico' | 'administrador';
 
@@ -75,6 +80,7 @@ const traducirError = (msg: string) => {
   if (m.includes('email not confirmed')) return 'El usuario todavía no fue confirmado. Consultá con el administrador.';
   if (m.includes('failed to fetch') || m.includes('network')) return 'No hay conexión con el servidor. Verificá la red e intentá de nuevo.';
   if (m.includes('rate limit')) return 'Demasiados intentos. Esperá unos minutos e intentá de nuevo.';
+  if (m.includes('refresh token')) return 'Tu sesión venció. Volvé a iniciar sesión.';
   return msg;
 };
 
@@ -88,18 +94,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setCargando(false);
       return;
     }
+    let activo = true;
+
     // La sesión queda guardada en el navegador: si se corta la conexión,
     // quien ya ingresó puede seguir trabajando (los datos se sincronizan luego).
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setCargando(false);
-    });
+    // Si el refresh token guardado ya venció o fue revocado, limpiamos la sesión local
+    // silenciosamente y mostramos el inicio de sesión sin lanzar errores en consola.
+    supabase.auth
+      .getSession()
+      .then(async ({ data, error }) => {
+        if (!activo) return;
+        if (error) {
+          if (isInvalidRefreshTokenError(error)) {
+            await clearInvalidLocalSession();
+          }
+          setSession(null);
+        } else {
+          setSession(data.session);
+        }
+        setCargando(false);
+      })
+      .catch(async (err) => {
+        if (!activo) return;
+        if (isInvalidRefreshTokenError(err)) {
+          await clearInvalidLocalSession();
+        }
+        setSession(null);
+        setCargando(false);
+      });
+
     const { data: sub } = supabase.auth.onAuthStateChange((evt, s) => {
+      if (!activo) return;
       if (evt === 'PASSWORD_RECOVERY') setModoNuevaContrasena(true);
+      if (evt === 'SIGNED_OUT') setModoNuevaContrasena(false);
       setSession(s);
     });
-    return () => sub.subscription.unsubscribe();
+
+    return () => {
+      activo = false;
+      sub.subscription.unsubscribe();
+    };
   }, []);
+
+  // Activa el refresco automático solo mientras hay una sesión válida y la pestaña está visible.
+  useEffect(() => {
+    if (!supabase || !session) {
+      supabase?.auth.stopAutoRefresh();
+      return;
+    }
+    const syncAutoRefresh = () => {
+      if (!supabase) return;
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        supabase.auth.startAutoRefresh();
+      } else {
+        supabase.auth.stopAutoRefresh();
+      }
+    };
+
+    syncAutoRefresh();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', syncAutoRefresh);
+    }
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', syncAutoRefresh);
+      }
+      supabase?.auth.stopAutoRefresh();
+    };
+  }, [session?.user?.id]);
 
   const ingresar: AuthContextValue['ingresar'] = async (usuario, contrasena) => {
     if (!supabase) return { error: 'El servidor de datos no está configurado.' };
@@ -135,7 +197,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const salir = async () => {
-    if (supabase) await supabase.auth.signOut();
+    if (supabase) {
+      try {
+        const { error } = await supabase.auth.signOut();
+        if (error) await clearInvalidLocalSession();
+      } catch {
+        await clearInvalidLocalSession();
+      }
+    }
     setSession(null);
   };
 
@@ -157,8 +226,21 @@ export const useAuth = () => {
 /** Id del usuario logueado, para completar creado_por / registrado_por / actualizado_por. */
 export const getCurrentUserId = async (): Promise<string | null> => {
   if (!supabase) return null;
-  const { data } = await supabase.auth.getSession();
-  return data.session?.user?.id ?? null;
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) {
+      if (isInvalidRefreshTokenError(error)) {
+        await clearInvalidLocalSession();
+      }
+      return null;
+    }
+    return data.session?.user?.id ?? null;
+  } catch (err) {
+    if (isInvalidRefreshTokenError(err)) {
+      await clearInvalidLocalSession();
+    }
+    return null;
+  }
 };
 
 export { isSupabaseConfigured };
