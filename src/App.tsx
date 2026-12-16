@@ -283,6 +283,7 @@ export default function App() {
   const [step, setStep] = useState(1);
   const [maxStepReached, setMaxStepReached] = useState(1);
   const [showResetModal, setShowResetModal] = useState(false);
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [patient, setPatient] = useState<Partial<PatientData>>(createCleanPatient);
   const [history, setHistory] = useState<PatientData[]>([]);
   const [currentTime, setCurrentTime] = useState(new Date());
@@ -1270,7 +1271,7 @@ DESTINO SUGERIDO: ${triage.destination}
               </div>
               <button
                 type="button"
-                onClick={() => { if (window.confirm('¿Cerrar sesión?')) salir(); }}
+                onClick={() => setShowLogoutModal(true)}
                 className="ml-1 flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-200 hover:text-slate-900 cursor-pointer"
                 title="Cerrar sesión"
               >
@@ -3552,6 +3553,62 @@ DESTINO SUGERIDO: ${triage.destination}
                 >
                   <Trash2 size={15} />
                   Sí, reiniciar y borrar todo
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+
+        {showLogoutModal && (
+          <motion.div
+            key="logout-confirm-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white rounded-3xl overflow-hidden shadow-2xl max-w-md w-full border border-slate-100"
+            >
+              <div className="bg-slate-800 p-6 text-white flex items-center gap-3">
+                <div className="p-2 bg-white/15 rounded-2xl">
+                  <LogOut size={24} className="text-white" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-black tracking-widest uppercase text-white/75 block">
+                    Sesión activa
+                  </span>
+                  <h3 className="text-base font-black tracking-tight uppercase">
+                    ¿Cerrar sesión?
+                  </h3>
+                </div>
+              </div>
+              <div className="p-6">
+                <p className="text-sm font-semibold text-slate-700 leading-relaxed">
+                  Se cerrará tu sesión actual ({usuarioActual?.nombre}) y volverás a la pantalla de ingreso con credenciales.
+                </p>
+              </div>
+              <div className="bg-slate-50 p-4 border-t border-slate-100 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowLogoutModal(false)}
+                  className="px-5 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold text-xs tracking-wide transition-all cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setShowLogoutModal(false);
+                    await salir();
+                  }}
+                  className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-black text-xs tracking-wide transition-all shadow-md flex items-center gap-1.5 cursor-pointer active:scale-95"
+                >
+                  <LogOut size={15} />
+                  Cerrar sesión
                 </button>
               </div>
             </motion.div>
