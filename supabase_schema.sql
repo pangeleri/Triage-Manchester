@@ -36,6 +36,8 @@ CREATE TABLE episodios_triaje_pediatrico (
     objetivo_evaluacion_minutos INTEGER CHECK (objetivo_evaluacion_minutos IN (0, 15, 30, 60, 120)),
     fecha_objetivo_evaluacion TIMESTAMP WITH TIME ZONE,
     arrival_date TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    inicio_carga TIMESTAMP WITH TIME ZONE,
+    duracion_triaje_segundos INTEGER CHECK (duracion_triaje_segundos IS NULL OR duracion_triaje_segundos >= 0),
     
     -- Justificación de no obtención
     motivo_no_obtencion TEXT,

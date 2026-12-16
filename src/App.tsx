@@ -109,7 +109,20 @@ export const createCleanPatient = (): Partial<PatientData> => ({
   nombreAcompanante: '',
   telefonoAcompanante: '',
   parentescoAcompanante: '',
+  inicioCargaFecha: undefined,
+  duracionTriajeSegundos: undefined,
 });
+
+const formatTriageDuration = (seconds?: number): string => {
+  if (seconds === undefined || seconds === null || isNaN(seconds) || seconds < 0) return '';
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+};
 
 const INITIAL_VITALS: VitalSigns = createCleanVitals();
 const INITIAL_TEP: PediatricTriangle = createCleanTep();
@@ -341,10 +354,20 @@ export default function App() {
    */
   const aplicarRemotos = (remotos: PatientData[] | null | undefined) => {
     const locales = leerHistorialLocal();
-    const remotosIds = new Set((remotos || []).map(r => r.id));
+    const localesMap = new Map(locales.map(l => [l.id, l]));
+    const remotosEnriquecidos = (remotos || []).map(r => {
+      const local = localesMap.get(r.id);
+      if (!local) return r;
+      return {
+        ...r,
+        inicioCargaFecha: r.inicioCargaFecha ?? local.inicioCargaFecha,
+        duracionTriajeSegundos: r.duracionTriajeSegundos ?? local.duracionTriajeSegundos,
+      };
+    });
+    const remotosIds = new Set(remotosEnriquecidos.map(r => r.id));
     const pendientes = locales.filter(l => l.pendienteSync && !remotosIds.has(l.id));
-    if ((!remotos || remotos.length === 0) && pendientes.length === 0) return;
-    const combinado = [...pendientes, ...(remotos || [])]
+    if (remotosEnriquecidos.length === 0 && pendientes.length === 0) return;
+    const combinado = [...pendientes, ...remotosEnriquecidos]
       .sort((a, b) => new Date(b.arrivalDate).getTime() - new Date(a.arrivalDate).getTime());
     setHistory(combinado);
     guardarHistorialLocal(combinado);
@@ -705,7 +728,9 @@ export default function App() {
         documentId: '',
         nombreAcompanante: '',
         telefonoAcompanante: '',
-        parentescoAcompanante: ''
+        parentescoAcompanante: '',
+        inicioCargaFecha: undefined,
+        duracionTriajeSegundos: undefined
       }));
       setShowAgeWarningModal(false);
     } else if (step === 2) {
@@ -859,6 +884,8 @@ export default function App() {
       fechaObjetivoEvaluacion: new Date(llegada.getTime() + targetMin * 60000).toISOString(),
       frecuenciaCardiacaDs: getVitalsDSLabel(patient.vitals?.heartRate, ageMonths, 'FC').key,
       frecuenciaRespiratoriaDs: getVitalsDSLabel(patient.vitals?.respiratoryRate, ageMonths, 'FR').key,
+      inicioCargaFecha: editingRecord.inicioCargaFecha,
+      duracionTriajeSegundos: editingRecord.duracionTriajeSegundos,
       reevaluaciones: editingRecord.reevaluaciones,
     };
     const correccion: CorreccionData = {
@@ -922,6 +949,10 @@ export default function App() {
     const targetMin = levelMapMin[currentTriage.level] ?? 120;
     const now = new Date();
     const targetTime = new Date(now.getTime() + targetMin * 60 * 1000);
+    const inicioCargaMs = patient.inicioCargaFecha ? new Date(patient.inicioCargaFecha).getTime() : NaN;
+    const duracionTriajeSegundos = !isNaN(inicioCargaMs)
+      ? Math.max(1, Math.round((now.getTime() - inicioCargaMs) / 1000))
+      : undefined;
 
     const finalPatient: PatientData = {
       ...patient as PatientData,
@@ -931,6 +962,8 @@ export default function App() {
       creadoPor: usuarioActual?.id,
       creadoPorNombre: usuarioActual?.nombre,
       arrivalDate: now.toISOString(),
+      inicioCargaFecha: patient.inicioCargaFecha,
+      duracionTriajeSegundos,
       triageLevel: currentTriage.level,
       originalPriority: currentTriage.priority,
       waitTime: currentTriage.wait,
@@ -1009,6 +1042,9 @@ export default function App() {
     doc.text(`Edad: ${p.age} ${p.ageUnit}`, 20, 65);
     doc.text(`Género: ${p.gender}`, 120, 65);
     doc.text(`Fecha/Hora: ${format(new Date(p.arrivalDate), 'dd/MM/yyyy HH:mm')}`, 20, 75);
+    if (p.duracionTriajeSegundos !== undefined) {
+      doc.text(`Duración de ficha: ${formatTriageDuration(p.duracionTriajeSegundos)}`, 120, 75);
+    }
 
     // Triage Result
     const levelColors: Record<string, [number, number, number]> = {
@@ -1103,7 +1139,9 @@ export default function App() {
       'Hallazgos',
       'Otros Síntomas',
       'Destino Sugerido',
-      'Fecha de Registro'
+      'Fecha de Registro',
+      'Duración Ficha (seg)',
+      'Duración Ficha'
     ];
     
     const rows = history.map(p => {
@@ -1135,7 +1173,9 @@ export default function App() {
         findingsStr,
         p.otherSymptoms ?? '',
         p.suggestedDestination ?? '',
-        dateStr
+        dateStr,
+        p.duracionTriajeSegundos ?? '',
+        formatTriageDuration(p.duracionTriajeSegundos)
       ];
     });
     
@@ -1171,6 +1211,11 @@ TEP (Triángulo Evaluación Pediátrico):
 - Respiración: ${Object.entries(p.tep.respiration).filter(([_, v]) => v).map(([k]) => k).join(', ') || 'Normal'}
 - Circulación: ${Object.entries(p.tep.circulation).filter(([_, v]) => v).map(([k]) => k).join(', ') || 'Normal'}` : '';
 
+    const duracionSeg = p.duracionTriajeSegundos !== undefined
+      ? p.duracionTriajeSegundos
+      : (p.inicioCargaFecha ? Math.max(1, Math.round((currentTime.getTime() - new Date(p.inicioCargaFecha).getTime()) / 1000)) : undefined);
+    const duracionLine = duracionSeg !== undefined ? `\nDURACIÓN DE CARGA DE FICHA: ${formatTriageDuration(duracionSeg)}` : '';
+
     return `
 TIPO DE PACIENTE: ${p.type === 'pediatric' ? 'PEDIÁTRICO' : 'ADULTO'}
 NIVEL DE GRAVEDAD: ${triage.level} (${triage.priority})
@@ -1178,7 +1223,7 @@ DOCUMENTO: ${p.documentId || '---'}
 SIGNOS VITALES: FC: ${p.vitals?.heartRate ?? '---'} lpm, FR: ${p.vitals?.respiratoryRate ?? '---'} rpm, PA: ${p.vitals?.systolicBP ?? '---'}/${p.vitals?.diastolicBP ?? '---'} mmHg, SpO2: ${p.vitals?.oxygenSaturation ?? '---'}%, T°: ${p.vitals?.temperature ?? '---'}°C${tepDetails}
 PROBLEMA PRINCIPAL: ${(Array.isArray(p.findings) ? p.findings.join(', ') : (typeof p.findings === 'string' ? p.findings : '')) || 'Sin hallazgos específicos'}${p.otherSymptoms ? ` (${p.otherSymptoms})` : ''}
 CLASIFICACIÓN NEUROLÓGICA AVPU: ${p.vitals?.avpu ?? '---'}
-DESTINO SUGERIDO: ${triage.destination}
+DESTINO SUGERIDO: ${triage.destination}${duracionLine}
     `.trim();
   };
 
@@ -1338,7 +1383,9 @@ DESTINO SUGERIDO: ${triage.destination}
                               gender: 'M',
                               nombreAcompanante: '',
                               telefonoAcompanante: '',
-                              parentescoAcompanante: ''
+                              parentescoAcompanante: '',
+                              inicioCargaFecha: undefined,
+                              duracionTriajeSegundos: undefined
                             }));
                             setShowAgeWarningModal(false);
                           }}
@@ -1359,7 +1406,16 @@ DESTINO SUGERIDO: ${triage.destination}
                           className="w-full p-4 rounded-xl border border-slate-200 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all text-base font-semibold text-slate-800 shadow-sm placeholder:text-slate-400 disabled:bg-slate-100 disabled:text-slate-500"
                           placeholder="Ej. Juan Pérez"
                           value={patient.name}
-                          onChange={e => setPatient({...patient, name: e.target.value})}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setPatient(p => ({
+                              ...p,
+                              name: val,
+                              inicioCargaFecha: editingRecord
+                                ? p.inicioCargaFecha
+                                : (val.trim().length === 0 ? undefined : (p.inicioCargaFecha || new Date().toISOString()))
+                            }));
+                          }}
                         />
                       </div>
                       <div className="space-y-2">
@@ -2997,14 +3053,27 @@ DESTINO SUGERIDO: ${triage.destination}
 
                       {/* Bottom Row: tiempo y boton descarga */}
                       <div className="mt-2 flex items-center justify-between gap-2">
-                        <div className={cn(
-                          "flex items-center gap-1 text-sm leading-none font-medium", 
-                          isAlert ? "text-red-750 animate-pulse font-semibold" : "text-slate-550"
-                        )}>
-                          <Clock size={13} className={isAlert ? "text-red-600 shrink-0" : "text-slate-440 shrink-0"} />
-                          <span className="leading-none">
-                            {hoursIn}h {minutesIn % 60}m
-                          </span>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <div className={cn(
+                            "flex items-center gap-1 text-sm leading-none font-medium", 
+                            isAlert ? "text-red-750 animate-pulse font-semibold" : "text-slate-550"
+                          )} title="Tiempo de espera desde la finalización del triaje">
+                            <Clock size={13} className={isAlert ? "text-red-600 shrink-0" : "text-slate-440 shrink-0"} />
+                            <span className="leading-none">
+                              {hoursIn}h {minutesIn % 60}m
+                            </span>
+                          </div>
+                          {p.duracionTriajeSegundos !== undefined && (
+                            <div
+                              className="flex items-center gap-1 text-xs leading-none font-semibold text-slate-500 bg-slate-100 px-2 py-1 rounded-md border border-slate-200/80"
+                              title="Tiempo transcurrido desde el ingreso de nombre y apellido hasta finalizar la ficha"
+                            >
+                              <Timer size={12} className="text-blue-600 shrink-0" />
+                              <span className="leading-none tabular-nums">
+                                Ficha: {formatTriageDuration(p.duracionTriajeSegundos)}
+                              </span>
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex gap-1 shrink-0">

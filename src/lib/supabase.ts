@@ -134,30 +134,52 @@ export async function saveTriageRecord(record: PatientData): Promise<{ success: 
     }
 
     // 1. Insert into episodios_triaje_pediatrico
-    const { error: epError } = await supabase
+    const episodioBase: Record<string, any> = {
+      id: record.id,
+      nombre: record.name || null,
+      fecha_nacimiento: null,
+      edad_meses: record.ageUnit === 'meses' ? record.age : (record.age ? record.age * 12 : null),
+      sexo: record.gender || null,
+      documento_identidad: record.documentId || null,
+      nombre_acompanante: record.nombreAcompanante || null,
+      telefono_acompanante: record.telefonoAcompanante || null,
+      parentesco_acompanante: record.parentescoAcompanante || null,
+      motivo_consulta_cedis: record.otherSymptoms || null,
+      estado_operativo: record.estadoOperativo || 'en_espera',
+      nivel_ctas_sugerido: record.nivelCtasSugerido,
+      nivel_ctas_final: record.nivelCtasFinal,
+      objetivo_evaluacion_minutos: record.objetivoEvaluacionMinutos || null,
+      fecha_objetivo_evaluacion: record.fechaObjetivoEvaluacion || null,
+      arrival_date: record.arrivalDate,
+      motivo_no_obtencion: record.motivoNoObtencion || null,
+      creado_por: userId
+    };
+
+    const episodioConDuracion: Record<string, any> = {
+      ...episodioBase,
+      inicio_carga: record.inicioCargaFecha || null,
+      duracion_triaje_segundos: record.duracionTriajeSegundos !== undefined ? record.duracionTriajeSegundos : null,
+    };
+
+    let { error: epError } = await supabase
       .from('episodios_triaje_pediatrico')
-      .insert([
-        {
-          id: record.id,
-          nombre: record.name || null,
-          fecha_nacimiento: null,
-          edad_meses: record.ageUnit === 'meses' ? record.age : (record.age ? record.age * 12 : null),
-          sexo: record.gender || null,
-          documento_identidad: record.documentId || null,
-          nombre_acompanante: record.nombreAcompanante || null,
-          telefono_acompanante: record.telefonoAcompanante || null,
-          parentesco_acompanante: record.parentescoAcompanante || null,
-          motivo_consulta_cedis: record.otherSymptoms || null,
-          estado_operativo: record.estadoOperativo || 'en_espera',
-          nivel_ctas_sugerido: record.nivelCtasSugerido,
-          nivel_ctas_final: record.nivelCtasFinal,
-          objetivo_evaluacion_minutos: record.objetivoEvaluacionMinutos || null,
-          fecha_objetivo_evaluacion: record.fechaObjetivoEvaluacion || null,
-          arrival_date: record.arrivalDate,
-          motivo_no_obtencion: record.motivoNoObtencion || null,
-          creado_por: userId
-        }
-      ]);
+      .insert([episodioConDuracion]);
+
+    // Si todavía no se ejecutó supabase_duracion_triaje.sql en la base, reintentar sin esas columnas
+    if (epError) {
+      const code = (epError as any).code;
+      const msg = (epError.message || '').toLowerCase();
+      const missingColumn =
+        code === 'PGRST204' ||
+        code === '42703' ||
+        (msg.includes('column') && (msg.includes('inicio_carga') || msg.includes('duracion_triaje_segundos')));
+      if (missingColumn) {
+        const retry = await supabase
+          .from('episodios_triaje_pediatrico')
+          .insert([episodioBase]);
+        epError = retry.error;
+      }
+    }
 
     if (epError) {
       // Reintento de un registro que ya había llegado a la base: no es un error.
@@ -597,6 +619,10 @@ export async function fetchTriageRecords(): Promise<PatientData[]> {
         objetivoEvaluacionMinutos: row.objetivo_evaluacion_minutos || undefined,
         fechaObjetivoEvaluacion: row.fecha_objetivo_evaluacion || undefined,
         motivoNoObtencion: row.motivo_no_obtencion || '',
+        inicioCargaFecha: row.inicio_carga || undefined,
+        duracionTriajeSegundos: row.duracion_triaje_segundos !== null && row.duracion_triaje_segundos !== undefined
+          ? Number(row.duracion_triaje_segundos)
+          : undefined,
 
         // Audit fields
         creadoPor: row.creado_por || undefined,

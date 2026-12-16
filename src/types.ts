@@ -111,6 +111,10 @@ export interface PatientData {
   objetivoEvaluacionMinutos?: number;
   fechaObjetivoEvaluacion?: string;
   motivoNoObtencion?: string;
+  /** Momento exacto en que se comenzó a escribir el nombre y apellido del paciente */
+  inicioCargaFecha?: string;
+  /** Duración total en segundos desde el ingreso del nombre y apellido hasta finalizar la ficha */
+  duracionTriajeSegundos?: number;
   
   // Auditoría y autoría
   creadoPor?: string;
